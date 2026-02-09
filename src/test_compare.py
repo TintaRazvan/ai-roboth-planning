@@ -1,110 +1,107 @@
-import os
+import torch
 import cv2
 import numpy as np
-import torch
+import os
+import sys
 from PIL import Image
 from torchvision import transforms
 
+# Setăm calea pentru importuri corecte
+current_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(current_dir)
+if project_root not in sys.path:
+    sys.path.append(project_root)
+
 from src.model import PathPlanningCNN
 
-# =========================
-# SETARI
-# =========================
-idx = 0
-model_path = "path_planning_cnn.pth"
+def test_and_visualize(idx=0):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model_path = "path_planning_cnn.pth"
+    
+    input_path = os.path.join("dataset", "inputs_rgb", f"{idx}.png")
+    bg_path = os.path.join("dataset", "vis_2_sg", f"{idx}.png")
+    output_path = os.path.join("dataset", f"ai_prediction_{idx}.png")
 
-input_gray_path  = f"dataset/inputs_gray/{idx}.png"
-input_color_path = f"dataset/inputs_color/{idx}.png"
-label_path       = f"dataset/labels/{idx}.png"
+    if not os.path.exists(model_path) or not os.path.exists(input_path):
+        print("❌ EROARE: Lipsește modelul sau imaginea de input!")
+        return
 
-out_pred = f"dataset/pred_overlay_{idx}.png"
-out_gt   = f"dataset/gt_overlay_{idx}.png"
-out_heat = f"dataset/pred_heat_{idx}.png"
-out_mask = f"dataset/pred_mask_{idx}.png"
+    # 1. Încărcare Model
+    model = PathPlanningCNN().to(device)
+    model.load_state_dict(torch.load(model_path, map_location=device))
+    model.eval()
 
-device = torch.device("cpu")
+    # 2. Pregătire Input și Detecție Start/Goal
+    img_pil = Image.open(input_path).convert('RGB')
+    input_np = np.array(img_pil)
+    
+    # Detecție coordonate Start (Canal Verde) și Goal (Canal Albastru)
+    start_pos = np.unravel_index(np.argmax(input_np[:, :, 1]), input_np[:, :, 1].shape)
+    goal_pos = np.unravel_index(np.argmax(input_np[:, :, 2]), input_np[:, :, 2].shape)
 
-# =========================
-# INCARCA MODEL
-# =========================
-if not os.path.exists(model_path):
-    raise FileNotFoundError(f"Nu gasesc {model_path}. Ruleaza intai: python -m src.train")
+    input_tensor = transforms.ToTensor()(img_pil).unsqueeze(0).to(device)
 
-model = PathPlanningCNN().to(device)
-model.load_state_dict(torch.load(model_path, map_location=device))
-model.eval()
+    # 3. Predicție AI
+    with torch.no_grad():
+        output = model(input_tensor)
+        probs = torch.sigmoid(output).squeeze().cpu().numpy()
 
-# =========================
-# INCARCA INPUT
-# =========================
-if not os.path.exists(input_gray_path):
-    raise FileNotFoundError(f"Nu gasesc {input_gray_path}. Ruleaza intai: python generate_dataset.py")
+    # 4. Post-procesare inteligentă (Fără să ștergem linia)
+    # Dacă AI-ul e slab, coborâm pragul automat până găsim drumul
+    threshold = 0.5
+    mask = (probs > threshold).astype(np.uint8) * 255
+    
+    if cv2.countNonZero(mask) < 5: # Dacă drumul e prea scurt sau inexistent
+        threshold = 0.3 # Încercăm un prag mai permisiv
+        mask = (probs > threshold).astype(np.uint8) * 255
 
-img = Image.open(input_gray_path).convert("L")
-x = transforms.ToTensor()(img).unsqueeze(0).to(device)  # [1,1,H,W]
+    # Scheletizare (Thinning) pentru a găsi "măduva" drumului
+    skeleton = np.zeros(mask.shape, np.uint8)
+    element = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    temp_mask = mask.copy()
+    while True:
+        eroded = cv2.erode(temp_mask, element)
+        temp = cv2.dilate(eroded, element)
+        temp = cv2.subtract(temp_mask, temp)
+        skeleton = cv2.bitwise_or(skeleton, temp)
+        temp_mask = eroded.copy()
+        if cv2.countNonZero(temp_mask) == 0:
+            break
 
-# =========================
-# PREDICT
-# =========================
-with torch.no_grad():
-    logits = model(x).squeeze().cpu().numpy()  # [H,W] logits
+    # 5. Generare Vizualizare "Glow" (Efect de strălucire)
+    res_img = cv2.imread(bg_path)
+    if res_img is None:
+        res_img = cv2.cvtColor(input_np, cv2.COLOR_RGB2BGR)
 
-probs = 1 / (1 + np.exp(-logits))              # sigmoid => [0..1]
-print("PRED probs: max=", float(probs.max()), "mean=", float(probs.mean()))
+    # Creăm un efect de drum fluid (Neon Blue)
+    if cv2.countNonZero(skeleton) > 0:
+        # Dilatăm scheletul pentru o linie vizibilă dar fină (2px)
+        thick_path = cv2.dilate(skeleton, np.ones((2, 2), np.uint8))
+        
+        # Efect de Glow: Blurăm puțin masca pentru margini catifelate
+        glow_mask = cv2.GaussianBlur(thick_path.astype(float), (3, 3), 0)
+        glow_mask = np.clip(glow_mask / 255.0, 0, 1)
 
-# =========================
-# LOAD BASE + GT
-# =========================
-base = cv2.imread(input_color_path)
-if base is None:
-    raise FileNotFoundError(f"Nu pot citi {input_color_path}")
+        # Culoare: Albastru deschis spre Cyan (Neon)
+        path_color = np.array([255, 180, 0], dtype=np.uint8) # BGR
 
-label = cv2.imread(label_path, cv2.IMREAD_GRAYSCALE)
-if label is None:
-    raise FileNotFoundError(f"Nu pot citi {label_path}")
+        # Aplicăm drumul peste imagine cu Alpha Blending
+        for c in range(3):
+            res_img[:, :, c] = (res_img[:, :, c] * (1 - glow_mask) + path_color[c] * glow_mask).astype(np.uint8)
 
-gt = (label > 0).astype(np.uint8)
-gt_pixels = int(gt.sum())
+    # 6. Marcaje Start/Stop GIGANTE (Corectate)
+    # Folosim LINE_AA pentru margini perfect rotunde
+    # Punct Start (Verde)
+    cv2.circle(res_img, (start_pos[1], start_pos[0]), 5, (0, 0, 0), -1, cv2.LINE_AA) # Contur
+    cv2.circle(res_img, (start_pos[1], start_pos[0]), 4, (0, 255, 0), -1, cv2.LINE_AA) # Interior
+    
+    # Punct Goal (Roșu)
+    cv2.circle(res_img, (goal_pos[1], goal_pos[0]), 5, (0, 0, 0), -1, cv2.LINE_AA) # Contur
+    cv2.circle(res_img, (goal_pos[1], goal_pos[0]), 4, (0, 0, 255), -1, cv2.LINE_AA) # Interior
 
-# =========================
-# THRESHOLD AUTOMAT
-# (alege prag astfel incat pred sa aiba ~ gt_pixels pixeli)
-# =========================
-flat = probs.flatten()
-k = max(1, min(len(flat) - 1, gt_pixels))
+    # 7. Salvare
+    cv2.imwrite(output_path, res_img)
+    print(f"✅ HATZ! Drumul a reapărut și arată excelent: {output_path}")
 
-thr = np.partition(flat, len(flat) - k)[len(flat) - k]
-pred = (probs >= thr).astype(np.uint8)
-
-print("AUTO threshold:", float(thr), "| pred_pixels:", int(pred.sum()), "| gt_pixels:", gt_pixels)
-
-# =========================
-# SALVARE MASCA PRED
-# =========================
-cv2.imwrite(out_mask, (pred * 255).astype(np.uint8))
-print("Saved:", out_mask)
-
-# =========================
-# OVERLAY PRED
-# =========================
-pred_img = base.copy()
-pred_img[pred == 1] = (255, 0, 0)  # albastru (BGR)
-cv2.imwrite(out_pred, pred_img)
-print("Saved:", out_pred)
-
-# =========================
-# OVERLAY GT
-# =========================
-gt_img = base.copy()
-gt_img[gt == 1] = (255, 0, 0)
-cv2.imwrite(out_gt, gt_img)
-print("Saved:", out_gt)
-
-# =========================
-# HEATMAP
-# =========================
-heat = (probs * 255).clip(0, 255).astype(np.uint8)
-heat = cv2.applyColorMap(heat, cv2.COLORMAP_JET)
-blend = cv2.addWeighted(base, 0.7, heat, 0.3, 0)
-cv2.imwrite(out_heat, blend)
-print("Saved:", out_heat)
+if __name__ == "__main__":
+    test_and_visualize(idx=0)

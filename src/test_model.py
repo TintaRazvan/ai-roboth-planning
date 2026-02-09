@@ -1,55 +1,77 @@
-import sys
-import os
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 import torch
 import cv2
 import numpy as np
+import os
+import sys
 from PIL import Image
 from torchvision import transforms
+
+# Ne asigurăm că rădăcina proiectului este în calea de căutare
+current_dir = os.path.dirname(os.path.abspath(__file__))
+project_root = os.path.dirname(current_dir)
+if project_root not in sys.path:
+    sys.path.append(project_root)
+
 from src.model import PathPlanningCNN
 
-# --------------------------
-# Setări
-# --------------------------
-model_path = "path_planning_cnn.pth"
-input_color_path = "dataset/inputs_color/0.png"
-input_gray_path  = "dataset/inputs_gray/0.png"
-output_path      = "dataset/test_output.png"
+def run_test(idx=0):
+    """
+    Încarcă modelul și rulează o predicție simplă pe o imagine RGB.
+    """
+    # 1. Configurare device
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model_path = "path_planning_cnn.pth"
+    
+    # 2. Căi fișiere
+    input_path = os.path.join("dataset", "inputs_rgb", f"{idx}.png")
+    output_path = os.path.join("dataset", f"test_output_{idx}.png")
 
-# --------------------------
-# Model
-# --------------------------
-device = torch.device("cpu")
-model = PathPlanningCNN().to(device)
-model.load_state_dict(torch.load(model_path, map_location=device))
-model.eval()
+    print(f"--- Diagnostic Test Model ---")
+    
+    # 3. Verificări existență
+    if not os.path.exists(model_path):
+        print(f"❌ EROARE: Nu am găsit fișierul modelului '{model_path}'.")
+        return
+    if not os.path.exists(input_path):
+        print(f"❌ EROARE: Nu am găsit imaginea de input '{input_path}'.")
+        return
 
-# --------------------------
-# Input
-# --------------------------
-input_img = Image.open(input_gray_path).convert('L')
-transform = transforms.ToTensor()
-input_tensor = transform(input_img).unsqueeze(0)
+    # 4. Încărcare model (U-Net RGB)
+    try:
+        model = PathPlanningCNN().to(device)
+        model.load_state_dict(torch.load(model_path, map_location=device))
+        model.eval()
+        print(f"✅ Model încărcat cu succes pe {device}.")
+    except Exception as e:
+        print(f"❌ EROARE la inițializarea modelului: {e}")
+        return
 
-# --------------------------
-# Predict
-# --------------------------
-with torch.no_grad():
-   probs = 1 / (1 + np.exp(-output))    # sigmoid
-print("Max prob:", probs.max(), "Mean prob:", probs.mean())
+    # 5. Procesare imagine input
+    img_pil = Image.open(input_path).convert('RGB')
+    input_tensor = transforms.ToTensor()(img_pil).unsqueeze(0).to(device)
 
-pred_path = (probs > 0.3).astype(np.uint8)
+    # 6. Predicție AI
+    with torch.no_grad():
+        output = model(input_tensor)
+        # Aplicăm sigmoid pentru a transforma ieșirea în probabilități (0-1)
+        probs = torch.sigmoid(output).squeeze().cpu().numpy()
 
-pred_path = (output > 0.1).astype(np.uint8)
-print("Max output:", output.max())
-print("Mean output:", output.mean())
+    # 7. Vizualizare rezultate
+    # Mască binară (pixelii unde AI-ul e convins că e drum)
+    mask = (probs > 0.5).astype(np.uint8) * 255
+    
+    # Citim imaginea originală pentru fundal
+    original_img = cv2.imread(input_path)
+    
+    # Overlay: Punem masca peste imaginea originală cu culoarea albastră
+    overlay = original_img.copy()
+    overlay[mask > 0] = (255, 0, 0) # Albastru (BGR)
 
-# --------------------------
-# Overlay path
-# --------------------------
-color_img = cv2.imread(input_color_path)
-color_img[pred_path == 1] = (255, 0, 0)  # albastru
+    # 8. Salvare
+    cv2.imwrite(output_path, overlay)
+    print(f"✅ Predicție finalizată! Imaginea a fost salvată în: {output_path}")
+    print(f"📈 Încredere maximă detectată pe drum: {probs.max():.4f}")
 
-cv2.imwrite(output_path, color_img)
-print(f"✔ Rezultat salvat în: {output_path}")
+if __name__ == "__main__":
+    # Poți schimba indexul aici pentru a testa alte hărți
+    run_test(idx=0)

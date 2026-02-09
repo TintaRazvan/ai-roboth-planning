@@ -4,51 +4,25 @@ import random
 import os
 from queue import PriorityQueue
 
-# ============================
-# PARAMETRI (RAPID / DEBUG)
-# ============================
-GRID_SIZE = 48
-NUM_SAMPLES = 100
-OBSTACLE_PROB = 0.10
+# CONFIGURARE
+GRID_SIZE = 64         
+NUM_SAMPLES = 1000     
+OBSTACLE_PROB = 0.08   
 
-# path mai gros => invatabil
-PATH_RADIUS = 2  # 2 => 5x5
-
-# limite anti-blocare
-MAX_ATTEMPTS = NUM_SAMPLES * 30
-MAX_EXPANSIONS = GRID_SIZE * GRID_SIZE * 4  # limita cautare A*
-
-# ============================
-# FOLDERE
-# ============================
-os.makedirs("dataset/inputs_gray", exist_ok=True)
-os.makedirs("dataset/inputs_color", exist_ok=True)
+os.makedirs("dataset/inputs_rgb", exist_ok=True)
 os.makedirs("dataset/labels", exist_ok=True)
+os.makedirs("dataset/vis_2_sg", exist_ok=True)
 
-# ============================
-# A* cu limita de expansiuni
-# ============================
-def astar(grid, start, goal, max_expansions=MAX_EXPANSIONS):
+def astar(grid, start, goal):
     rows, cols = grid.shape
     open_set = PriorityQueue()
     open_set.put((0, start))
     came_from = {}
-
     g_score = {start: 0}
-
-    def h(a, b):
-        # Manhattan
-        return abs(a[0] - b[0]) + abs(a[1] - b[1])
-
-    expansions = 0
-
+    h = lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1])
+    
     while not open_set.empty():
-        expansions += 1
-        if expansions > max_expansions:
-            return None
-
         _, current = open_set.get()
-
         if current == goal:
             path = []
             while current in came_from:
@@ -57,83 +31,54 @@ def astar(grid, start, goal, max_expansions=MAX_EXPANSIONS):
             path.append(start)
             return path[::-1]
 
-        for dx, dy in [(-1,0),(1,0),(0,-1),(0,1)]:
-            nx, ny = current[0] + dx, current[1] + dy
-            neighbor = (nx, ny)
-
-            if 0 <= nx < rows and 0 <= ny < cols:
-                if grid[nx, ny] == 1:   # obstacol
-                    continue
-
+        for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+            nr, nc = current[0] + dr, current[1] + dc
+            if 0 <= nr < rows and 0 <= nc < cols:
+                if grid[nr, nc] == 1: continue
                 tentative_g = g_score[current] + 1
-                if (neighbor not in g_score) or (tentative_g < g_score[neighbor]):
-                    came_from[neighbor] = current
-                    g_score[neighbor] = tentative_g
-                    f_score = tentative_g + h(neighbor, goal)
-                    open_set.put((f_score, neighbor))
-
+                if (nr, nc) not in g_score or tentative_g < g_score[(nr, nc)]:
+                    came_from[(nr, nc)] = current
+                    g_score[(nr, nc)] = tentative_g
+                    open_set.put((tentative_g + h((nr, nc), goal), (nr, nc)))
     return None
 
-def random_free_cell(grid):
-    # alege rapid o celula libera; evita bucle infinite
-    for _ in range(2000):
-        x = random.randint(0, GRID_SIZE - 1)
-        y = random.randint(0, GRID_SIZE - 1)
-        if grid[x, y] == 0:
-            return (x, y)
-    return None
-
-# ============================
-# GENERARE
-# ============================
+print(f"🚀 Generăm {NUM_SAMPLES} mostre RGB...")
 saved = 0
-attempts = 0
-i = 0
-
-while saved < NUM_SAMPLES and attempts < MAX_ATTEMPTS:
-    attempts += 1
-
-    grid = (np.random.rand(GRID_SIZE, GRID_SIZE) < OBSTACLE_PROB).astype(np.float32)
-
-    start = random_free_cell(grid)
-    goal = random_free_cell(grid)
-    if start is None or goal is None or start == goal:
-        continue
-
+while saved < NUM_SAMPLES:
+    seed = (np.random.rand(GRID_SIZE, GRID_SIZE) < OBSTACLE_PROB).astype(np.uint8)
+    grid = cv2.dilate(seed, np.ones((3,3), np.uint8))
+    
+    free = np.argwhere(grid == 0)
+    if len(free) < 20: continue
+    s_idx, g_idx = random.sample(range(len(free)), 2)
+    start, goal = tuple(free[s_idx]), tuple(free[g_idx])
+    
     path = astar(grid, start, goal)
-    if path is None:
-        continue
+    if path is None or len(path) < 15: continue
 
-    # INPUT (grayscale numeric)
-    input_map = grid.copy()
-    input_map[start] = 0.5
-    input_map[goal] = 0.75
+    # INPUT RGB (3 CANALE)
+    # Canal 0 (B): Goal, Canal 1 (G): Start, Canal 2 (R): Obstacole
+    inp = np.zeros((GRID_SIZE, GRID_SIZE, 3), dtype=np.uint8)
+    inp[grid == 1, 2] = 255 # Obstacole -> Rosu
+    
+    # Facem Start/Goal de 3x3 ca sa le "vada" AI-ul
+    cv2.rectangle(inp, (start[1]-1, start[0]-1), (start[1]+1, start[0]+1), (0, 255, 0), -1) 
+    cv2.rectangle(inp, (goal[1]-1, goal[0]-1), (goal[1]+1, goal[0]+1), (255, 0, 0), -1) # Albastru (in OpenCV e BGR)
 
-    # LABEL (path gros 5x5)
-    label_map = np.zeros_like(grid)
-    for x, y in path:
-        for dx in range(-PATH_RADIUS, PATH_RADIUS + 1):
-            for dy in range(-PATH_RADIUS, PATH_RADIUS + 1):
-                nx, ny = x + dx, y + dy
-                if 0 <= nx < GRID_SIZE and 0 <= ny < GRID_SIZE:
-                    label_map[nx, ny] = 1.0
+    cv2.imwrite(f"dataset/inputs_rgb/{saved}.png", inp)
 
-    # SAVE grayscale
-    cv2.imwrite(f"dataset/inputs_gray/{i}.png", (input_map * 255).astype(np.uint8))
-    cv2.imwrite(f"dataset/labels/{i}.png", (label_map * 255).astype(np.uint8))
+    # LABEL (Mască drum)
+    lbl = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.uint8)
+    for r, c in path: lbl[r, c] = 255
+    lbl = cv2.dilate(lbl, np.ones((2,2), np.uint8))
+    cv2.imwrite(f"dataset/labels/{saved}.png", lbl)
 
-    # SAVE color (vizual)
-    color_img = np.zeros((GRID_SIZE, GRID_SIZE, 3), dtype=np.uint8)
-    color_img[input_map == 0.0] = (0, 0, 0)          # liber - negru
-    color_img[input_map == 1.0] = (255, 255, 255)    # obstacol - alb
-    color_img[input_map == 0.5] = (0, 255, 0)        # start - verde
-    color_img[input_map == 0.75] = (0, 0, 255)       # goal - rosu
-    cv2.imwrite(f"dataset/inputs_color/{i}.png", color_img)
+    # VIZUALIZARE (Harta curată)
+    vis = np.zeros((GRID_SIZE, GRID_SIZE, 3), dtype=np.uint8)
+    vis[grid == 1] = (255, 255, 255) # Obstacole albe
+    vis[start[0], start[1]] = (0, 255, 0) # Verde
+    vis[goal[0], goal[1]] = (0, 0, 255) # Rosu (BGR viz)
+    cv2.imwrite(f"dataset/vis_2_sg/{saved}.png", vis)
 
     saved += 1
-    i += 1
-
-    if saved % 20 == 0:
-        print(f"Progress: {saved}/{NUM_SAMPLES} (attempts={attempts})")
-
-print(f"Dataset generat: {saved} exemple din {attempts} încercări | GRID={GRID_SIZE} OBST={OBSTACLE_PROB}")
+    if saved % 100 == 0: print(f"Hatz! {saved} gata.")
