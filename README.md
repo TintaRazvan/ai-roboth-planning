@@ -4,7 +4,7 @@ Planificarea traseului unui robot într-un mediu 2D cu obstacole, folosind o re�
 
 Proiect realizat pentru cursul *Sisteme Bazate pe Cunoaștere*.
 
-📄 **Prezentarea proiectului:** [`docs/AI-Based_Robot_Path_Planning.pdf`](docs/AI-Based_Robot_Path_Planning.pdf) (sursa editabilă: [`.pptx`](docs/AI-Based_Robot_Path_Planning.pptx))
+📄 **Prezentarea proiectului:** [`AI-Based_Robot_Path_Planning.pdf`](AI-Based_Robot_Path_Planning.pdf)
 
 ## Descriere
 
