@@ -39,16 +39,16 @@ Evaluare pe 100 de hărți:
 ## Structura proiectului
 
 ```
-├── generate_dataset.py     # generează hărțile, label-urile (A*) și vizualizările
-├── path_planning_cnn.pth   # model antrenat
+├── generate_dataset.py                 # generează hărțile, label-urile (A*) și vizualizările
+├── path_planning_cnn.pth               # model antrenat
 ├── requirements.txt
-├── dataset/                # hărți, label-uri și exemple de rezultate
-├── docs/                   # prezentarea proiectului (PDF + PPTX)
+├── AI-Based_Robot_Path_Planning.pdf    # prezentarea proiectului
+├── dataset/                            # hărți, label-uri și exemple de rezultate
 └── src/
-    ├── model.py            # arhitectura U-Net
-    ├── dataset.py          # Dataset / DataLoader
-    ├── train.py            # antrenare
-    ├── evaluate.py         # evaluare (rată de succes, coliziuni)
+    ├── model.py                        # arhitectura U-Net
+    ├── dataset.py                      # Dataset / DataLoader
+    ├── train.py                        # antrenare
+    ├── evaluate.py                     # evaluare (rată de succes, coliziuni)
     ├── test_model.py, test_batch.py, test_compare.py
     └── visualize.py, export_three_images.py, check_label_overlay.py
 ```
